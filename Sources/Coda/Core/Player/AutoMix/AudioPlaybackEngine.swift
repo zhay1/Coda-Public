@@ -85,6 +85,13 @@ final class AudioPlaybackEngine {
         }
     }
 
+    /// Playback rate including Pro Tuning speed / varispeed compensation.
+    var effectiveRate: Float { activeDeck.effectiveRate }
+
+    func applyStudioConfiguration(_ config: StudioRenderConfiguration) {
+        controller.applyStudioConfiguration(config)
+    }
+
     var volume: Float {
         get { outputVolume }
         set {
