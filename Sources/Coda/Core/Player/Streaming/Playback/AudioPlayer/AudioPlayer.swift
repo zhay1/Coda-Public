@@ -696,13 +696,25 @@ open class AudioPlayer {
     }
 
     /// Only rewire on an actual topology change, not for slider movements.
-    /// Pause hardware before editing an actively pulled manual graph. Keep
-    /// the decode queue, entry, source position and user pause state intact.
+    /// Stop hardware before editing an actively pulled manual graph, then restart
+    /// it in place. Keep the decode queue, entry, source position and the user's
+    /// pause state intact.
+    ///
+    /// NOTE: `pause()` is an asynchronous fade in this app. Calling it here and
+    /// then `resume()` would only cancel the fade without restarting the audio
+    /// engine we just stopped, leaving playback silent/paused after every
+    /// preset or effect-topology switch. Restart the graph directly instead.
     func replaceEffectNodes(_ nodes: [AVAudioNode]) {
         guard customAttachedNodes != nodes || rateConnected != needsTimePitch || varispeedConnected != needsVarispeed else { return }
-        let shouldResume = playerContext.internalState.contains(.running) && playerContext.internalState != .paused
-        if shouldResume { pause() }
         serializationQueue.sync {
+            let shouldContinuePlaying = playerContext.internalState.contains(.running)
+                && playerContext.internalState != .paused
+                && !isPendingPause
+            if shouldContinuePlaying {
+                // Cancel any in-flight pause only when we are actually keeping playback running.
+                isPendingPause = false
+                pauseGeneration &+= 1
+            }
             outputUnit?.stopHardware()
             audioEngine.stop()
             audioEngine.disconnectNodeOutput(audioEngine.inputNode)
@@ -716,8 +728,11 @@ open class AudioPlayer {
             connectEffects()
             playerRenderProcessor.renderBlock = audioEngine.manualRenderingBlock
             audioEngine.prepare()
+            if shouldContinuePlaying {
+                playerRenderProcessor.setGain(1, rampDuration: 0)
+                startPlayer(resetBuffers: false)
+            }
         }
-        if shouldResume { resume() }
     }
 
     // MARK: Private
