@@ -242,6 +242,7 @@ final class SettingsManager: ObservableObject {
         static let desktopLyrics = "settings.showDesktopLyrics"
         static let automix = "settings.automixEnabled"
         static let gaplessPlayback = "settings.gaplessPlayback"
+        static let lowPowerMode = "settings.lowPowerMode"
         /// Removed with the old macOS AutoMix stack, deleted at launch.
         static let legacyAutoMixKeys = [
             "settings.automixTransitions", "settings.automixOrder",
@@ -501,6 +502,15 @@ final class SettingsManager: ObservableObject {
         }
     }
 
+    /// Lightweight power-saving mode: forwards to AudioStudioManager so the
+    /// professional FX chain yields to the original passthrough audio.
+    @Published var lowPowerMode: Bool {
+        didSet {
+            UserDefaults.standard.set(lowPowerMode, forKey: Keys.lowPowerMode)
+            AudioStudioManager.shared.broadcast()
+        }
+    }
+
     #if os(iOS)
     /// Keep the screen from auto-locking while the now-playing page is shown.
     @Published var keepNowPlayingAwake: Bool {
@@ -607,6 +617,7 @@ final class SettingsManager: ObservableObject {
         gaplessPlaybackEnabled = storedAutoMix
             ? false
             : (defaults.object(forKey: Keys.gaplessPlayback) as? Bool ?? false)
+        lowPowerMode = defaults.bool(forKey: Keys.lowPowerMode)
         Keys.legacyAutoMixKeys.forEach(defaults.removeObject(forKey:))
         #if os(iOS)
         keepNowPlayingAwake = defaults.bool(forKey: Keys.keepNowPlayingAwake)

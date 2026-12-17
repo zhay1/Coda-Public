@@ -23,6 +23,8 @@ enum SettingsPage: Hashable {
 struct SettingsView: View {
     @StateObject private var accountsPresentation = MusicAccountsPresentation()
     @ObservedObject private var settings = SettingsManager.shared
+    @ObservedObject private var audioStudio = AudioStudioManager.shared
+    @State private var showAudioStudio = false
     #if os(iOS)
     /// Edit mode for the Form, read by the account cards.
     @State private var editMode: EditMode = .inactive
@@ -37,6 +39,10 @@ struct SettingsView: View {
                 .accessibilityIdentifier("settingsForm")
         }
         .modifier(MusicAccountsPresenter(presentation: accountsPresentation))
+        .sheet(isPresented: $showAudioStudio) {
+            AudioStudioSheet()
+                .environmentObject(PlayerService.shared)
+        }
     }
 
     private var settingsForm: some View {
@@ -59,6 +65,25 @@ struct SettingsView: View {
             Section {
                 SettingsPageLink(page: .customSources, title: "自定义源管理", systemImage: "waveform.badge.plus")
                 PluginsSettingsLink()
+            }
+
+            Section {
+                Button {
+                    showAudioStudio = true
+                } label: {
+                    HStack {
+                        Label("音效均衡器与专业调节", systemImage: "slider.horizontal.3")
+                        Spacer()
+                        Text(audioStudio.fxEnabled ? "已开启" : "原声直通")
+                            .font(Theme.Typography.caption)
+                            .foregroundStyle(audioStudio.fxEnabled ? Theme.accent : .secondary)
+                        Image(systemName: "chevron.right")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.tertiary)
+                    }
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("settings.audioStudio")
             }
 
             Section {

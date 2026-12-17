@@ -419,6 +419,13 @@ final class PlayerService: ObservableObject {
         volume = UserDefaults.standard.object(forKey: "player.volume") as? Float ?? 0.8
         #endif
         engine.volume = volume
+        // Professional Audio FX / Pro Tuning live render sink. The manager
+        // broadcasts the current configuration immediately so a persisted
+        // EQ preset or per-track pitch/speed is honored on first launch.
+        AudioStudioManager.shared.onRenderConfigurationChanged = { [weak self] config in
+            self?.engine.applyStudioConfiguration(config)
+        }
+        AudioStudioManager.shared.broadcast()
         repeatMode = UserDefaults.standard.string(forKey: "player.repeat")
             .flatMap(RepeatMode.init) ?? .off
 
@@ -562,7 +569,7 @@ final class PlayerService: ObservableObject {
         guard resumes else { return }
         engine.play()
         isPlaying = engine.state == .playing || engine.state == .loading
-        NowPlayingManager.shared.updateElapsed(progress, rate: isPlaying ? 1 : 0)
+        NowPlayingManager.shared.updateElapsed(progress, rate: isPlaying ? Double(engine.effectiveRate) : 0)
     }
 
 
@@ -612,7 +619,7 @@ final class PlayerService: ObservableObject {
             guard shouldResume else { return }
             engine.play()
             isPlaying = engine.state == .playing || engine.state == .loading
-            NowPlayingManager.shared.updateElapsed(progress, rate: isPlaying ? 1 : 0)
+            NowPlayingManager.shared.updateElapsed(progress, rate: isPlaying ? Double(engine.effectiveRate) : 0)
         @unknown default:
             break
         }
@@ -730,7 +737,7 @@ final class PlayerService: ObservableObject {
             isPlaying = engine.state == .playing || engine.state == .loading
             if isPlaying { scrobbleStartIfNeeded() }
         }
-        NowPlayingManager.shared.updateElapsed(progress, rate: isPlaying ? 1 : 0)
+        NowPlayingManager.shared.updateElapsed(progress, rate: isPlaying ? Double(engine.effectiveRate) : 0)
     }
 
     func pause() {
@@ -775,7 +782,7 @@ final class PlayerService: ObservableObject {
         let wordTimed = (wordByWord ?? SettingsManager.shared.verbatimLyrics) && lyricsHaveWordTiming
         // Line lyrics lead by 0.2s. Authored word timing uses its original timestamps.
         lyricsCursor.synchronize(lyrics: lyrics, revision: lyricsRevision, at: seconds, playing: isPlaying && !isBuffering && pendingSeek == nil,
-            rate: Double(engine.rate), duration: duration, advanceTime: wordTimed ? 0 : 0.2, timeOffset: lyricsTimeOffset)
+            rate: Double(engine.effectiveRate), duration: duration, advanceTime: wordTimed ? 0 : 0.2, timeOffset: lyricsTimeOffset)
     }
 
     /// After a user adjustment (progress, lyrics timing/source, audio quality),
@@ -809,7 +816,7 @@ final class PlayerService: ObservableObject {
         if force || drift > 0.12 {
             zzTrace("lyricsResync t=\(seconds) drift=\(drift) force=\(force)")
             lyricsCursor.seekRevision &+= 1
-            NowPlayingManager.shared.updateElapsed(seconds, rate: Double(engine.rate))
+            NowPlayingManager.shared.updateElapsed(seconds, rate: Double(engine.effectiveRate))
         }
     }
 
@@ -1295,7 +1302,7 @@ final class PlayerService: ObservableObject {
         zzTrace("finishSeek progress=\(progress)")
         updateLyricsCursor(at: progress)
         lyricsCursor.seekRevision &+= 1
-        NowPlayingManager.shared.updateElapsed(progress, rate: Double(engine.rate))
+        NowPlayingManager.shared.updateElapsed(progress, rate: Double(engine.effectiveRate))
         let completion = seekCompletion
         seekCompletion = nil
         completion?()
@@ -1422,6 +1429,10 @@ final class PlayerService: ObservableObject {
         guard !isScrubbing, pendingSeek == nil,
               let seconds = engine.currentPlaybackTime, seconds.isFinite else { return }
         samplePlaybackReporting(position: seconds, advancing: isPlaying && engine.state == .playing && !isBuffering)
+        if isPlaying, let loopTarget = AudioStudioManager.shared.abLoopJumpTarget(for: seconds) {
+            seek(to: loopTarget)
+            return
+        }
         updateLyricsCursor(at: seconds)
         if let actualDuration = engine.playbackDuration(referenceDuration: currentTrack?.duration ?? duration), abs(actualDuration - duration) > 0.1 {
             duration = actualDuration
@@ -1434,7 +1445,7 @@ final class PlayerService: ObservableObject {
         #endif
         if !isBackground, abs(seconds - progress) > 0.45 {
             progress = seconds
-            NowPlayingManager.shared.updateElapsed(seconds, rate: Double(engine.rate))
+            NowPlayingManager.shared.updateElapsed(seconds, rate: Double(engine.effectiveRate))
         }
         if isPlaying, lastPlaybackCheckpoint.duration(to: .now) >= .seconds(20) { persistState() }
         if lastAutoMixCheck.duration(to: .now) >= .milliseconds(250) {
@@ -1836,6 +1847,10 @@ final class PlayerService: ObservableObject {
             consecutiveFailures = 0
         }
 
+        AudioStudioManager.shared.handleTrackChanged(
+            trackKey: "\(track.provider.rawValue):\(track.id)",
+            localFileURL: localLease?.url
+        )
         NowPlayingManager.shared.updateMetadata(for: track, duration: track.duration)
         persistState()
 
@@ -2298,7 +2313,7 @@ final class PlayerService: ObservableObject {
             }
             self.isBuffering = self.engine.state == .loading
             self.updateLyricsCursor(at: self.livePlaybackTime)
-            NowPlayingManager.shared.updateElapsed(self.livePlaybackTime, rate: Double(self.engine.rate))
+            NowPlayingManager.shared.updateElapsed(self.livePlaybackTime, rate: Double(self.engine.effectiveRate))
         }
         engine.onSeekCompleted = { [weak self] in
             guard let self, installationID == self.engineInstallationID else { return }
@@ -2901,7 +2916,7 @@ final class PlayerService: ObservableObject {
                             durationMS: incoming.durationMS)
         isBuffering = engine.state == .loading
         NowPlayingManager.shared.updateMetadata(for: track, duration: duration)
-        NowPlayingManager.shared.updateElapsed(progress, rate: Double(engine.rate))
+        NowPlayingManager.shared.updateElapsed(progress, rate: Double(engine.effectiveRate))
         updateLyricsCursor(at: progress)
         lyricsCursor.seekRevision &+= 1
         if isPlaying { scrobbleStartIfNeeded() }
