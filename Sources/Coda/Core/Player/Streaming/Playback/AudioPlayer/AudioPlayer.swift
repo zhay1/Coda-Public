@@ -33,8 +33,48 @@ open class AudioPlayer {
         get { rateNode.rate }
         set {
             rateNode.rate = newValue
-            rateNode.bypass = abs(newValue - 1.0) <= 0.001
+            syncRateNodeBypass()
         }
+    }
+
+    /// Pitch shift in cents (-2400...+2400; 100 cents = 1 semitone).
+    public var pitch: Float {
+        get { rateNode.pitch }
+        set {
+            rateNode.pitch = newValue
+            syncRateNodeBypass()
+        }
+    }
+
+    /// Natural polyphase-sinc varispeed multiplier (0.5...2.0) for stepless pitch-speed compensation.
+    public var varispeedRate: Float {
+        get { varispeedNode.rate }
+        set {
+            varispeedNode.rate = min(max(newValue, 0.25), 4.0)
+            syncRateNodeBypass()
+        }
+    }
+
+    private var varispeedConnected = false
+    private var rateConnected = false
+    private var needsVarispeed: Bool {
+        abs(varispeedNode.rate - 1.0) >= 0.001
+    }
+    private var needsTimePitch: Bool {
+        abs(rateNode.rate - 1.0) >= 0.001 || abs(rateNode.pitch) >= 0.1
+    }
+
+    private func syncRateNodeBypass() {
+        if rateConnected != needsTimePitch || varispeedConnected != needsVarispeed {
+            replaceEffectNodes(customAttachedNodes)
+        }
+    }
+
+    func applyStudioNodes(_ nodes: [AVAudioNode], rate: Float, pitch: Float, varispeed: Float = 1.0) {
+        varispeedNode.rate = min(max(varispeed, 0.25), 4.0)
+        rateNode.rate = min(max(rate, 0.25), 4.0)
+        rateNode.pitch = min(max(pitch, -2400), 2400)
+        replaceEffectNodes(nodes)
     }
 
     /// The player's current state.
@@ -148,8 +188,19 @@ open class AudioPlayer {
     private let audioEngine: AVAudioEngine
     /// An `AVAudioUnit` object that represents the audio player
     private(set) var player = AVAudioUnit()
-    /// An `AVAudioUnitTimePitch` that controls the playback rate of the audio engine
-    private let rateNode = AVAudioUnitTimePitch()
+    /// An `AVAudioUnitVarispeed` for artifact-free polyphase-sinc stepless pitch-speed compensation.
+    private let varispeedNode = AVAudioUnitVarispeed()
+    /// An `AVAudioUnitTimePitch` that controls independent playback rate and residual pitch shift.
+    private let rateNode: AVAudioUnitTimePitch = {
+        let node = AVAudioUnitTimePitch()
+        // Higher overlap drastically reduces metallic phase-vocoder artifacts when lowering pitch.
+        #if os(iOS)
+        node.overlap = 24.0
+        #else
+        node.overlap = 32.0
+        #endif
+        return node
+    }()
 
     /// An object representing the context of the audio render.
     /// Holds the audio buffer and in/out lists as required by the audio rendering
@@ -171,7 +222,8 @@ open class AudioPlayer {
 
     public init(configuration: AudioPlayerConfiguration = .default, outputFormat: AVAudioFormat? = nil,
                 httpDataSink: ((HTTPAudioDataChunk) -> Void)? = nil,
-                cachedChunkReader: ((Int64, Int) -> CachedAudioSlice?)? = nil) {
+                cachedChunkReader: ((Int64, Int) -> CachedAudioSlice?)? = nil,
+                initialNodes: [AVAudioNode] = []) {
         if let outputFormat { self.outputAudioFormat = outputFormat }
         self.configuration = configuration.normalizeValues()
         let engine = AVAudioEngine()
@@ -206,6 +258,7 @@ open class AudioPlayer {
                 engine.mainMixerNode
             }
         )
+        customAttachedNodes = initialNodes
         configPlayerContext()
         configPlayerNode()
         setupEngine()
@@ -627,32 +680,59 @@ open class AudioPlayer {
     /// - Note: The nodes will be added after the default rate node
     /// - Parameter node: An array of `AVAudioNode` instances
     public func attach(nodes: [AVAudioNode]) {
-        for node in nodes {
-            customAttachedNodes.append(node)
-        }
-        nodes.forEach(audioEngine.attach)
-
-        reattachCustomNodes()
+        replaceEffectNodes(customAttachedNodes + nodes.filter { !customAttachedNodes.contains($0) })
     }
 
     /// Detaches the given `AVAudioNode` from the engine
     /// - Parameter node: An instance of `AVAudioNode`
     public func detach(node: AVAudioNode) {
-        guard customAttachedNodes.contains(node) else {
-            return
-        }
-        customAttachedNodes.removeAll(where: { $0 == node })
-        audioEngine.detach(node)
-        reattachCustomNodes()
+        replaceEffectNodes(customAttachedNodes.filter { $0 !== node })
     }
 
     /// Detaches the given `AVAudioNode`s from the engine
     /// - Parameter node: An array of `AVAudioNode` instances
     public func detachCustomAttachedNodes() {
-        for node in customAttachedNodes {
-            audioEngine.detach(node)
+        replaceEffectNodes([])
+    }
+
+    /// Only rewire on an actual topology change, not for slider movements.
+    /// Stop hardware before editing an actively pulled manual graph, then restart
+    /// it in place. Keep the decode queue, entry, source position and the user's
+    /// pause state intact.
+    ///
+    /// NOTE: `pause()` is an asynchronous fade in this app. Calling it here and
+    /// then `resume()` would only cancel the fade without restarting the audio
+    /// engine we just stopped, leaving playback silent/paused after every
+    /// preset or effect-topology switch. Restart the graph directly instead.
+    func replaceEffectNodes(_ nodes: [AVAudioNode]) {
+        guard customAttachedNodes != nodes || rateConnected != needsTimePitch || varispeedConnected != needsVarispeed else { return }
+        serializationQueue.sync {
+            let shouldContinuePlaying = playerContext.internalState.contains(.running)
+                && playerContext.internalState != .paused
+                && !isPendingPause
+            if shouldContinuePlaying {
+                // Cancel any in-flight pause only when we are actually keeping playback running.
+                isPendingPause = false
+                pauseGeneration &+= 1
+            }
+            outputUnit?.stopHardware()
+            audioEngine.stop()
+            audioEngine.disconnectNodeOutput(audioEngine.inputNode)
+            if varispeedConnected { audioEngine.disconnectNodeOutput(varispeedNode) }
+            if rateConnected { audioEngine.disconnectNodeOutput(rateNode) }
+            for node in customAttachedNodes { audioEngine.detach(node) }
+            customAttachedNodes = nodes
+            nodes.forEach(audioEngine.attach)
+            varispeedNode.reset()
+            rateNode.reset()
+            connectEffects()
+            playerRenderProcessor.renderBlock = audioEngine.manualRenderingBlock
+            audioEngine.prepare()
+            if shouldContinuePlaying {
+                playerRenderProcessor.setGain(1, rampDuration: 0)
+                startPlayer(resetBuffers: false)
+            }
         }
-        attachAndConnectDefaultNodes()
     }
 
     // MARK: Private
@@ -662,7 +742,6 @@ open class AudioPlayer {
         do {
             // audio engine must be stop before enabling manualRendering mode.
             audioEngine.stop()
-            playerRenderProcessor.renderBlock = audioEngine.manualRenderingBlock
 
             try audioEngine.enableManualRenderingMode(.realtime,
                                                       format: outputAudioFormat,
@@ -679,6 +758,7 @@ open class AudioPlayer {
                 return
             }
             attachAndConnectDefaultNodes()
+            playerRenderProcessor.renderBlock = audioEngine.manualRenderingBlock
 
             audioEngine.prepare()
             try audioEngine.start()
@@ -738,32 +818,44 @@ open class AudioPlayer {
 
     /// Attaches and connect nodes to the `AudioEngine`.
     private func attachAndConnectDefaultNodes() {
+        audioEngine.attach(varispeedNode)
         rateNode.bypass = abs(rateNode.rate - 1.0) <= 0.001
         audioEngine.attach(rateNode)
-
-        audioEngine.connect(audioEngine.inputNode, to: rateNode, format: nil)
-        audioEngine.connect(rateNode, to: audioEngine.mainMixerNode, format: nil)
+        customAttachedNodes.forEach(audioEngine.attach)
+        connectEffects()
     }
 
-    private func reattachCustomNodes() {
-        audioEngine.connect(audioEngine.inputNode, to: rateNode, format: nil)
+    private func connectEffects() {
+        varispeedConnected = needsVarispeed
+        rateConnected = needsTimePitch
+        Self.wire(engine: audioEngine, format: outputAudioFormat,
+                  varispeed: varispeedConnected ? varispeedNode : nil,
+                  timePitch: rateConnected ? rateNode : nil, effects: customAttachedNodes)
+    }
 
-        if !customAttachedNodes.isEmpty {
-            if let first = customAttachedNodes.first {
-                audioEngine.connect(rateNode, to: first, format: nil)
-            }
-            for index in 0 ..< customAttachedNodes.count - 1 {
-                let current = customAttachedNodes[index]
-                let next = customAttachedNodes[index + 1]
-                let format = current.inputFormat(forBus: 0)
-                audioEngine.connect(current, to: next, format: format)
-            }
-            if let last = customAttachedNodes.last {
-                audioEngine.connect(last, to: audioEngine.mainMixerNode, format: nil)
-            }
-        } else {
-            audioEngine.connect(rateNode, to: audioEngine.mainMixerNode, format: nil)
+    // Even bypassed, TimePitch buffers multiple render slices at unity on
+    // older hosts, and unused/zero-reverb AUs can stall manual rendering on
+    // iOS 17. A true dry graph is input -> mainMixerNode, without any effect AU.
+    static func wire(engine: AVAudioEngine, format: AVAudioFormat,
+                     varispeed: AVAudioUnitVarispeed? = nil,
+                     timePitch: AVAudioUnitTimePitch?, effects: [AVAudioNode]) {
+        let format = AVAudioFormat(standardFormatWithSampleRate: format.sampleRate, channels: format.channelCount)
+        var head: AVAudioNode = engine.inputNode
+        if let varispeed {
+            varispeed.bypass = false
+            engine.connect(head, to: varispeed, format: format)
+            head = varispeed
         }
+        if let timePitch {
+            timePitch.bypass = false
+            engine.connect(head, to: timePitch, format: format)
+            head = timePitch
+        }
+        for node in effects {
+            engine.connect(head, to: node, format: format)
+            head = node
+        }
+        engine.connect(head, to: engine.mainMixerNode, format: format)
     }
 
     /// Starts the engine, if not already running.
@@ -781,6 +873,9 @@ open class AudioPlayer {
     ///
     /// - Throws: An `Error` when failed to start the engine.
     private func startEngine() throws {
+        #if os(iOS)
+        try? AVAudioSession.sharedInstance().setActive(true)
+        #endif
         try audioEngine.start()
         StreamingLogger.debug("engine started 🛵", category: .generic)
     }
@@ -887,14 +982,18 @@ open class AudioPlayer {
             playingEntry.seekRequest.lock.unlock()
 
             if originalSeekToTimeRequested, playerContext.audioReadingEntry === playingEntry {
-                processSeekTime()
-
+                // Transition to .waitingForDataAfterSeek and clear `requested` BEFORE
+                // `processSeekTime()` kicks off stream I/O. Otherwise decoded packets on
+                // fast/cached streams can flip internalState to .playing before `requested`
+                // clears, causing AudioPlaybackDeck to drop the .playing seek-completion!
+                playerContext.setInternalState(to: .waitingForDataAfterSeek)
                 let version = playingEntry.seekRequest.version.value
                 if currSeekVersion == version {
                     playingEntry.seekRequest.lock.lock()
                     playingEntry.seekRequest.requested = false
                     playingEntry.seekRequest.lock.unlock()
                 }
+                processSeekTime()
             }
         }
     }
