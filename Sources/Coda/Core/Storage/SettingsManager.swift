@@ -226,6 +226,7 @@ final class SettingsManager: ObservableObject {
         static let preferSpatialAudio = "settings.preferSpatialAudio"
         static let autoPreferSource = "settings.autoPreferSource"  // replaced by `sourceMode`
         static let sourceMode = "settings.playbackSourceMode"
+        static let preferOriginPlatformSource = "settings.preferOriginPlatformSource"
         static let wifiQuality = "settings.wifiPlaybackQuality"
         static let cellularQuality = "settings.cellularPlaybackQuality"
         static let downloadQuality = "settings.downloadQuality"
@@ -253,6 +254,7 @@ final class SettingsManager: ObservableObject {
         static let motionCoverDataSaver = "settings.motionCoverDataSaver"
         static let keepNowPlayingAwake = "settings.keepNowPlayingAwake"
         static let mixWithOtherApps = "settings.mixWithOtherApps"
+        static let mixWithOtherAppsMigratedV2 = "settings.mixWithOtherAppsMigratedV2"
         static let showLockScreenLyrics = "settings.showLockScreenLyrics"
         static let shakeToRotate = "settings.shakeToRotate"
         #endif
@@ -264,8 +266,15 @@ final class SettingsManager: ObservableObject {
         static let wifiPrefetchCount = "settings.wifiPrefetchCount"
         static let cellularPrefetchCount = "settings.cellularPrefetchCount"
         static let audioCacheSizeMB = "settings.audioCacheSizeMB"
-        static let vocalSeparationEnabled = "settings.vocalSeparationEnabled"
         static let audioCacheAutomatic = "settings.audioCacheAutomatic"
+        static let playerActionBarItems = "settings.playerActionBarItems"
+        static let mergedCollectionEnabled = "settings.mergedCollectionEnabled"
+        static let mergedCollectionIncludeAllLiked = "settings.mergedCollectionIncludeAllLiked"
+        static let mergedCollectionDedupSameSong = "settings.mergedCollectionDedupSameSong"
+        static let mergedCollectionSortMode = "settings.mergedCollectionSortMode"
+        static let aggregateRoamingEnabled = "settings.aggregateRoamingEnabled"
+        static let aggregateRoamingProviders = "settings.aggregateRoamingProviders"
+        static let aggregateRoamingModes = "settings.aggregateRoamingModes"
     }
 
     /// The tier the current network asks for. Set by the network's slider;
@@ -315,6 +324,14 @@ final class SettingsManager: ObservableObject {
 
     @Published var playbackSourceMode: PlaybackSourceMode {
         didSet { RunLog.setting("音源模式", oldValue, playbackSourceMode); UserDefaults.standard.set(playbackSourceMode.rawValue, forKey: Keys.sourceMode) }
+    }
+
+    /// Prefers the track's originating platform official API before racing other platforms/custom sources.
+    @Published var preferOriginPlatformSource: Bool {
+        didSet {
+            RunLog.setting("优先使用歌曲所属原平台音源", oldValue, preferOriginPlatformSource)
+            UserDefaults.standard.set(preferOriginPlatformSource, forKey: Keys.preferOriginPlatformSource)
+        }
     }
 
     private var isApplyingLevel = false
@@ -516,10 +533,12 @@ final class SettingsManager: ObservableObject {
         didSet { RunLog.setting("播放页常亮", oldValue, keepNowPlayingAwake); UserDefaults.standard.set(keepNowPlayingAwake, forKey: Keys.keepNowPlayingAwake) }
     }
 
-    /// Play alongside other apps' audio. The system does not treat a mixable
-    /// app as the Now Playing app, so the lock screen and CarPlay lose the song.
+    /// Smart coexistence with other apps' audio: never pins raw
+    /// `.mixWithOthers` (which strips Lock Screen / Control Center / Dynamic
+    /// Island controls); instead yields on interruption and reclaims Now
+    /// Playing + resumes playback once the other app stops.
     @Published var mixWithOtherApps: Bool {
-        didSet { RunLog.setting("与其他应用同时播放", oldValue, mixWithOtherApps); UserDefaults.standard.set(mixWithOtherApps, forKey: Keys.mixWithOtherApps) }
+        didSet { RunLog.setting("与其他应用智能切换播放", oldValue, mixWithOtherApps); UserDefaults.standard.set(mixWithOtherApps, forKey: Keys.mixWithOtherApps) }
     }
 
     @Published var showLockScreenLyrics: Bool {
@@ -560,12 +579,68 @@ final class SettingsManager: ObservableObject {
         didSet { RunLog.setting("宽屏封面流", oldValue, wideCoverFlowEnabled); UserDefaults.standard.set(wideCoverFlowEnabled, forKey: Keys.wideCoverFlowEnabled) }
     }
 
-    /// Experimental real-time on-device vocal separation (Apple Music Sing style).
-    @Published var vocalSeparationEnabled: Bool {
+    /// Customizable ordered list of quick-action icons shown in the Now Playing utility bar.
+    @Published var playerActionBarItems: [PlayerActionBarItem] {
         didSet {
-            RunLog.setting("实时人声分离", oldValue, vocalSeparationEnabled)
-            UserDefaults.standard.set(vocalSeparationEnabled, forKey: Keys.vocalSeparationEnabled)
-            SingModeController.shared.handleModelAvailabilityChanged()
+            let normalized = PlayerActionBarItem.normalized(playerActionBarItems)
+            if normalized != playerActionBarItems {
+                playerActionBarItems = normalized
+                return
+            }
+            UserDefaults.standard.set(normalized.map(\.rawValue), forKey: Keys.playerActionBarItems)
+        }
+    }
+
+    func resetPlayerActionBarItems() {
+        playerActionBarItems = PlayerActionBarItem.defaultItems
+    }
+
+    // MARK: - 全平台收藏歌单（同步跟随）
+
+    @Published var mergedCollectionEnabled: Bool {
+        didSet {
+            RunLog.setting("全平台收藏歌单", oldValue, mergedCollectionEnabled)
+            UserDefaults.standard.set(mergedCollectionEnabled, forKey: Keys.mergedCollectionEnabled)
+        }
+    }
+
+    @Published var mergedCollectionIncludeAllLiked: Bool {
+        didSet {
+            RunLog.setting("全平台歌单默认融合全部喜欢", oldValue, mergedCollectionIncludeAllLiked)
+            UserDefaults.standard.set(mergedCollectionIncludeAllLiked, forKey: Keys.mergedCollectionIncludeAllLiked)
+        }
+    }
+
+    @Published var mergedCollectionDedupSameSong: Bool {
+        didSet {
+            UserDefaults.standard.set(mergedCollectionDedupSameSong, forKey: Keys.mergedCollectionDedupSameSong)
+        }
+    }
+
+    @Published var mergedCollectionSortModeRaw: String {
+        didSet {
+            UserDefaults.standard.set(mergedCollectionSortModeRaw, forKey: Keys.mergedCollectionSortMode)
+        }
+    }
+
+    // MARK: - 跨平台聚合漫游
+
+    @Published var aggregateRoamingEnabled: Bool {
+        didSet {
+            RunLog.setting("跨平台聚合漫游", oldValue, aggregateRoamingEnabled)
+            UserDefaults.standard.set(aggregateRoamingEnabled, forKey: Keys.aggregateRoamingEnabled)
+        }
+    }
+
+    @Published var aggregateRoamingProviders: [String] {
+        didSet {
+            UserDefaults.standard.set(aggregateRoamingProviders, forKey: Keys.aggregateRoamingProviders)
+        }
+    }
+
+    @Published var aggregateRoamingModes: [String: String] {
+        didSet {
+            UserDefaults.standard.set(aggregateRoamingModes, forKey: Keys.aggregateRoamingModes)
         }
     }
 
@@ -604,6 +679,7 @@ final class SettingsManager: ObservableObject {
         }
         preferSpatialAudio = defaults.bool(forKey: Keys.preferSpatialAudio)
         playbackSourceMode = defaults.string(forKey: Keys.sourceMode).flatMap(PlaybackSourceMode.init) ?? .auto
+        preferOriginPlatformSource = defaults.object(forKey: Keys.preferOriginPlatformSource) as? Bool ?? false
         defaults.removeObject(forKey: Keys.autoPreferSource)
         downloadQuality = defaults.string(forKey: Keys.downloadQuality).flatMap(DownloadQuality.init) ?? .followPlayback
         autoScanLocalMusic = defaults.bool(forKey: Keys.autoScanLocalMusic)
@@ -642,7 +718,13 @@ final class SettingsManager: ObservableObject {
         Keys.legacyAutoMixKeys.forEach(defaults.removeObject(forKey:))
         #if os(iOS)
         keepNowPlayingAwake = defaults.bool(forKey: Keys.keepNowPlayingAwake)
-        mixWithOtherApps = defaults.bool(forKey: Keys.mixWithOtherApps)
+        if !defaults.bool(forKey: Keys.mixWithOtherAppsMigratedV2) {
+            defaults.set(true, forKey: Keys.mixWithOtherAppsMigratedV2)
+            defaults.set(true, forKey: Keys.mixWithOtherApps)
+            mixWithOtherApps = true
+        } else {
+            mixWithOtherApps = defaults.object(forKey: Keys.mixWithOtherApps) as? Bool ?? true
+        }
         showLockScreenLyrics = defaults.object(forKey: Keys.showLockScreenLyrics) as? Bool ?? true
         motionCoverEnabled = defaults.bool(forKey: Keys.motionCover)
         motionCoverDataSaverEnabled = defaults.bool(forKey: Keys.motionCoverDataSaver)
@@ -650,7 +732,6 @@ final class SettingsManager: ObservableObject {
         #endif
         desktopLyricsCentered = defaults.object(forKey: Keys.desktopLyricsCentered) as? Bool ?? false
         wideCoverFlowEnabled = defaults.object(forKey: Keys.wideCoverFlowEnabled) as? Bool ?? true
-        vocalSeparationEnabled = defaults.bool(forKey: Keys.vocalSeparationEnabled)
         defaults.set(false, forKey: Keys.mainWindowAmbientBackground)
         let storedAmbientBackgroundIntensity = defaults.object(
             forKey: Keys.mainWindowAmbientBackgroundIntensity
@@ -659,5 +740,125 @@ final class SettingsManager: ObservableObject {
             max(storedAmbientBackgroundIntensity, Self.mainWindowAmbientBackgroundIntensityRange.lowerBound),
             Self.mainWindowAmbientBackgroundIntensityRange.upperBound
         )
+        if let rawActionItems = defaults.stringArray(forKey: Keys.playerActionBarItems) {
+            playerActionBarItems = PlayerActionBarItem.decoded(from: rawActionItems)
+        } else {
+            playerActionBarItems = PlayerActionBarItem.defaultItems
+        }
+        aggregateRoamingEnabled = defaults.object(forKey: Keys.aggregateRoamingEnabled) as? Bool ?? true
+        aggregateRoamingProviders = defaults.stringArray(forKey: Keys.aggregateRoamingProviders) ?? []
+        aggregateRoamingModes = (defaults.dictionary(forKey: Keys.aggregateRoamingModes) as? [String: String]) ?? [:]
+        mergedCollectionEnabled = defaults.object(forKey: Keys.mergedCollectionEnabled) as? Bool ?? true
+        mergedCollectionIncludeAllLiked = defaults.object(forKey: Keys.mergedCollectionIncludeAllLiked) as? Bool ?? true
+        mergedCollectionDedupSameSong = defaults.object(forKey: Keys.mergedCollectionDedupSameSong) as? Bool ?? true
+        mergedCollectionSortModeRaw = defaults.string(forKey: Keys.mergedCollectionSortMode) ?? "interleaved"
+    }
+}
+
+/// Customizable items available for the Now Playing bottom action/utility bar.
+/// Users can add, remove, and reorder any combination in Settings.
+enum PlayerActionBarItem: String, CaseIterable, Identifiable, Codable, Sendable {
+    case comments
+    case queue
+    case lyrics
+    case audioStudio
+    case playbackSpeed
+    case abLoop
+    case addToPlaylist
+
+    var id: String { rawValue }
+
+    /// Default toolbar: the original three buttons plus the Studio EQ entry.
+    static let defaultItems: [PlayerActionBarItem] = [
+        .comments, .queue, .lyrics, .audioStudio,
+    ]
+
+    var title: String {
+        switch self {
+        case .comments: return "歌曲评论"
+        case .queue: return "待播清单 / 队列"
+        case .lyrics: return "经典歌词"
+        case .audioStudio: return "专业音效 / EQ"
+        case .playbackSpeed: return "倍速调节"
+        case .abLoop: return "A-B 片段循环"
+        case .addToPlaylist: return "收藏到歌单"
+        }
+    }
+
+    var subtitle: String {
+        switch self {
+        case .comments: return "查看当前歌曲热门评论"
+        case .queue: return "查看待播队列、定位歌曲与播放历史"
+        case .lyrics: return "在专辑封面与滚动歌词之间快速切换"
+        case .audioStudio: return "一键打开 38 套音效预设、10 段 EQ 与专业调节"
+        case .playbackSpeed: return "快捷切换 0.75x – 1.5x 变速不变调"
+        case .abLoop: return "点选 A/B 两点自动复读练唱或扒谱"
+        case .addToPlaylist: return "快速将当前歌曲收入个人歌单"
+        }
+    }
+
+    var systemImage: String {
+        switch self {
+        case .comments: return "text.bubble"
+        case .queue: return "list.bullet"
+        case .lyrics: return "quote.bubble"
+        case .audioStudio: return "slider.horizontal.3"
+        case .playbackSpeed: return "gauge.with.dots.needle.67percent"
+        case .abLoop: return "repeat.1.circle"
+        case .addToPlaylist: return "text.badge.plus"
+        }
+    }
+
+    /// Deduplicates while preserving order; falls back to defaults if empty so the user is never stranded.
+    static func normalized(_ items: [PlayerActionBarItem]) -> [PlayerActionBarItem] {
+        var seen: Set<PlayerActionBarItem> = []
+        var result: [PlayerActionBarItem] = []
+        for item in items where seen.insert(item).inserted {
+            result.append(item)
+        }
+        return result.isEmpty ? defaultItems : result
+    }
+
+    static func decoded(from rawValues: [String]) -> [PlayerActionBarItem] {
+        let parsed = rawValues.compactMap(PlayerActionBarItem.init(rawValue:))
+        return normalized(parsed)
+    }
+}
+
+/// Pure policy governing smart audio coexistence with third-party apps (Douyin, Bilibili,
+/// WeChat voice, Safari videos, games) while preserving Lock Screen, Control Center, and
+/// Dynamic Island playback controls.
+enum AudioInterruptionRecoveryPolicy {
+    static let maxImplicitAutoResumeSeconds: TimeInterval = 180
+    static let requiredSilentWatcherTicks: Int = 2
+
+    static func shouldReclaimNowPlaying(
+        smartCoexistence: Bool,
+        hasCurrentTrack: Bool,
+        otherAudioPlaying: Bool
+    ) -> Bool {
+        guard smartCoexistence, hasCurrentTrack, !otherAudioPlaying else { return false }
+        return true
+    }
+
+    static func shouldAutoResume(
+        smartCoexistence: Bool,
+        wasPlayingBeforeInterruption: Bool,
+        hasShouldResumeOption: Bool,
+        interruptionDuration: TimeInterval,
+        otherAudioPlaying: Bool
+    ) -> Bool {
+        guard wasPlayingBeforeInterruption, !otherAudioPlaying else { return false }
+        if hasShouldResumeOption { return true }
+        guard smartCoexistence else { return false }
+        return interruptionDuration >= 0 && interruptionDuration <= maxImplicitAutoResumeSeconds
+    }
+
+    static func shouldTriggerWatcherRecovery(
+        consecutiveSilentTicks: Int,
+        otherAudioPlaying: Bool,
+        smartCoexistence: Bool
+    ) -> Bool {
+        smartCoexistence && !otherAudioPlaying && consecutiveSilentTicks >= requiredSilentWatcherTicks
     }
 }

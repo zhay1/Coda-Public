@@ -329,6 +329,13 @@ final class AggregateMode: ObservableObject {
             set(trackID, liked: !like, on: provider)
             ToastCenter.shared.show(error.localizedDescription)
         }
+        let activeTrack = PlayerService.shared.currentTrack?.id == trackID ? PlayerService.shared.currentTrack : nil
+        MergedCollectionStore.shared.notifyTrackLikeMutation(
+            track: activeTrack,
+            trackID: trackID,
+            provider: provider,
+            liked: isLiked(trackID)
+        )
         NowPlayingManager.shared.refreshLikeState()
     }
 

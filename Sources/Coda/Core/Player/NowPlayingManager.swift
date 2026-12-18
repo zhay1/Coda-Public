@@ -160,6 +160,37 @@ final class NowPlayingManager {
             AccountStore.shared.isLiked(track.id)
     }
 
+    /// Re-enables remote command events and commands so Lock Screen /
+    /// Control Center / Dynamic Island controls return immediately after
+    /// another app's audio finished.
+    func reassertRemoteCommands() {
+        #if os(iOS)
+        UIApplication.shared.beginReceivingRemoteControlEvents()
+        #endif
+        let center = MPRemoteCommandCenter.shared()
+        center.playCommand.isEnabled = true
+        center.pauseCommand.isEnabled = true
+        center.togglePlayPauseCommand.isEnabled = true
+        center.nextTrackCommand.isEnabled = true
+        center.previousTrackCommand.isEnabled = true
+        center.changePlaybackPositionCommand.isEnabled = true
+        center.likeCommand.isEnabled = true
+    }
+
+    /// Re-pushes the current Now Playing metadata and playback state without
+    /// reloading artwork, used when reclaiming playback after another app.
+    func forceRefresh(player: PlayerService) {
+        reassertRemoteCommands()
+        guard player.currentTrack != nil else { return }
+        let rate = player.isPlaying ? Double(AudioStudioManager.shared.tuning.effectivePlaybackRate) : 0
+        let elapsed = player.livePlaybackTime
+        elapsedAnchor = (elapsed, rate, ProcessInfo.processInfo.systemUptime)
+        info[MPNowPlayingInfoPropertyElapsedPlaybackTime] = elapsed
+        info[MPNowPlayingInfoPropertyPlaybackRate] = rate
+        MPNowPlayingInfoCenter.default().nowPlayingInfo = info
+        MPNowPlayingInfoCenter.default().playbackState = rate > 0 ? .playing : .paused
+    }
+
     func updateMetadata(for track: Track, duration: TimeInterval) {
         #if os(iOS)
         baseTitle = track.name
@@ -173,7 +204,7 @@ final class NowPlayingManager {
             MPMediaItemPropertyAlbumTitle: track.album.name,
             MPMediaItemPropertyPlaybackDuration: duration,
             MPNowPlayingInfoPropertyElapsedPlaybackTime: 0.0,
-            MPNowPlayingInfoPropertyPlaybackRate: 1.0,
+            MPNowPlayingInfoPropertyPlaybackRate: Double(AudioStudioManager.shared.tuning.effectivePlaybackRate),
             // Declare the session as audio so system surfaces treat it as a
             // complete now-playing app (best-effort hardening for #36/#40).
             MPNowPlayingInfoPropertyMediaType: MPNowPlayingInfoMediaType.audio.rawValue,
@@ -190,7 +221,7 @@ final class NowPlayingManager {
         #endif
         MPNowPlayingInfoCenter.default().nowPlayingInfo = info
         MPNowPlayingInfoCenter.default().playbackState = .playing
-        elapsedAnchor = (0.0, 1.0, ProcessInfo.processInfo.systemUptime)
+        elapsedAnchor = (0.0, Double(AudioStudioManager.shared.tuning.effectivePlaybackRate), ProcessInfo.processInfo.systemUptime)
         refreshLikeState()
 
         artworkTask?.cancel()
@@ -282,7 +313,7 @@ final class NowPlayingManager {
         applyLockScreenLyricFields(line)
         // Keep elapsed time fresh so reassigning nowPlayingInfo never jumps the lock-screen scrubber.
         let elapsed = player.livePlaybackTime
-        let rate = player.isPlaying ? 1.0 : 0.0
+        let rate = player.isPlaying ? Double(AudioStudioManager.shared.tuning.effectivePlaybackRate) : 0.0
         info[MPNowPlayingInfoPropertyElapsedPlaybackTime] = elapsed
         info[MPNowPlayingInfoPropertyPlaybackRate] = rate
         elapsedAnchor = (elapsed, rate, ProcessInfo.processInfo.systemUptime)

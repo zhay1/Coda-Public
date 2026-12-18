@@ -10,6 +10,8 @@ enum SettingsPage: Hashable {
     #endif
     case audioAndCache
     case autoMix
+    case mergedRoaming
+    case playerActionBar
     case labs
     case customSources
     case plugins
@@ -24,6 +26,7 @@ enum SettingsPage: Hashable {
 struct SettingsView: View {
     @StateObject private var accountsPresentation = MusicAccountsPresentation()
     @ObservedObject private var settings = SettingsManager.shared
+    @State private var showsStudioSheet = false
     #if os(iOS)
     /// Edit mode for the Form, read by the account cards.
     @State private var editMode: EditMode = .inactive
@@ -38,6 +41,10 @@ struct SettingsView: View {
                 .accessibilityIdentifier("settingsForm")
         }
         .modifier(MusicAccountsPresenter(presentation: accountsPresentation))
+        .sheet(isPresented: $showsStudioSheet) {
+            AudioStudioSheet(initialTab: .effects)
+                .environmentObject(PlayerService.shared)
+        }
     }
 
     private var settingsForm: some View {
@@ -56,6 +63,12 @@ struct SettingsView: View {
                 }
                 AutoMixSettingsLink()
                 SettingsPageLink(page: .labs, title: "实验性功能", systemImage: "flask")
+            }
+
+            Section {
+                StudioSettingsLink(showsStudioSheet: $showsStudioSheet)
+                MergedRoamingSettingsLink()
+                PlayerActionBarSettingsLink()
             }
 
             Section {
@@ -93,6 +106,8 @@ struct SettingsPageView: View {
         #endif
         case .audioAndCache: AudioAndCacheSettingsPage()
         case .autoMix: AutoMixSettingsPage()
+        case .mergedRoaming: MergedRoamingSettingsPage()
+        case .playerActionBar: PlayerActionBarSettingsPage()
         case .labs: LabsSettingsPage()
         case .customSources: CustomSourcesSettingsPage()
         case .plugins: PluginsView()
@@ -139,6 +154,55 @@ private struct AutoMixSettingsLink: View {
         SettingsPageLink(page: .autoMix, title: "歌曲过渡", systemImage: "point.topleft.down.to.point.bottomright.curvepath") {
             Text(settings.gaplessPlaybackEnabled ? "无缝播放" : (settings.automixEnabled ? "AutoMix" : "已关闭"))
         }
+    }
+}
+
+private struct StudioSettingsLink: View {
+    @Binding var showsStudioSheet: Bool
+
+    var body: some View {
+        Button {
+            showsStudioSheet = true
+        } label: {
+            HStack {
+                Label("音效均衡器与专业调节", systemImage: "slider.horizontal.3")
+                Spacer()
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .pageFormNavigationRow()
+    }
+}
+
+private struct PlayerActionBarSettingsLink: View {
+    @EnvironmentObject private var settings: SettingsManager
+
+    var body: some View {
+        SettingsPageLink(page: .playerActionBar, title: "播放页功能栏自定义", systemImage: "square.grid.2x2") {
+            Text("已选 \(settings.playerActionBarItems.count) 项")
+        }
+    }
+}
+
+private struct MergedRoamingSettingsLink: View {
+    @ObservedObject private var settings = SettingsManager.shared
+    @ObservedObject private var store = MergedCollectionStore.shared
+    @ObservedObject private var roaming = AggregateRoamingService.shared
+
+    var body: some View {
+        SettingsPageLink(page: .mergedRoaming, title: "融合与聚合漫游", systemImage: "music.note.list") {
+            Text(summary)
+        }
+    }
+
+    private var summary: String {
+        if store.isSyncing { return "正在同步…" }
+        if settings.mergedCollectionEnabled && !store.tracks.isEmpty {
+            return "融合 \(store.tracks.count) 首"
+        }
+        if roaming.isActiveSession { return "漫游中" }
+        return "已配置"
     }
 }
 
@@ -223,7 +287,7 @@ private struct GeneralSettingsPage: View {
             Section {
                 toggle("播放页常亮", detail: "停留在播放页时屏幕不会自动锁定", isOn: $settings.keepNowPlayingAwake)
                 toggle("锁屏歌词", detail: "在锁屏、控制中心与车载歌名位置实时显示当前歌词", isOn: $settings.showLockScreenLyrics)
-                toggle("允许与其他应用同时播放", detail: "锁屏、控制中心与车载将不显示播放的歌曲", isOn: $settings.mixWithOtherApps)
+                toggle("允许与其他应用智能切换播放", detail: "兼容锁屏与灵动岛：播放其他应用声音后自动让出，对方结束后自动恢复播控与播放", isOn: $settings.mixWithOtherApps)
                 if UIDevice.current.userInterfaceIdiom == .phone {
                     toggle("摇一摇切换横竖屏", detail: "开启系统竖排方向锁定时也可切换", isOn: $settings.shakeToRotate)
                 }
@@ -319,14 +383,83 @@ private struct AutoMixSettingsPage: View {
     }
 }
 
+private struct MergedRoamingSettingsPage: View {
+    @EnvironmentObject private var settings: SettingsManager
+    @EnvironmentObject private var player: PlayerService
+    @ObservedObject private var roaming = AggregateRoamingService.shared
+    @State private var showRoamingConfig = false
+
+    var body: some View {
+        SettingsPageForm {
+            Section {
+                Toggle(isOn: $settings.aggregateRoamingEnabled) {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("启用跨平台聚合漫游电台")
+                        Text("把已启用平台的私人 FM、日推与猜你喜欢自动去重混合，在首页一键开启跨平台无限随机漫游")
+                            .font(Theme.Typography.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .tint(Theme.accent)
+
+                if settings.aggregateRoamingEnabled {
+                    Button {
+                        showRoamingConfig = true
+                    } label: {
+                        HStack {
+                            Label("配置漫游平台与模式", systemImage: "dot.radiowaves.left.and.right")
+                                .foregroundStyle(.primary)
+                            Spacer()
+                            Text(roaming.activeSourcesSummary)
+                                .font(Theme.Typography.caption)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                            Image(systemName: "chevron.right")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(.tertiary)
+                        }
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                }
+            } header: {
+                Text("跨平台聚合漫游")
+            }
+
+            MergedCollectionSettingsSections()
+        }
+        .sheet(isPresented: $showRoamingConfig) {
+            AggregateRoamingConfigSheet().environmentObject(player)
+        }
+        .settingsPageTitle("融合与聚合漫游")
+    }
+}
+
 private struct CustomSourcesSettingsPage: View {
+    @ObservedObject private var settings = SettingsManager.shared
     @StateObject private var presentation = CustomSourcesPresentation()
     @StateObject private var fileImporter = FilePicker()
 
     var body: some View {
         // Alerts hang off the container, not the Form, so they survive List updates.
         VStack(spacing: 0) {
-            SettingsPageForm { CustomSourcesSection(presentation: presentation) }
+            SettingsPageForm {
+                Section {
+                    Toggle(isOn: $settings.preferOriginPlatformSource) {
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text("优先使用歌曲所属原平台音源")
+                            Text("开启后先请求歌曲原属平台的官方高清流，满足期望音质则直接秒播、不额外消耗自定义源额度；不满足时再并发竞速其他平台与自定义源")
+                                .font(Theme.Typography.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    .tint(Theme.accent)
+                } header: {
+                    Text("音源解析策略")
+                }
+                CustomSourcesSection(presentation: presentation)
+                SourceRepositorySection()
+            }
                 .filePickerHost(fileImporter)
         }
         .modifier(CustomSourcesPresenter(presentation: presentation))

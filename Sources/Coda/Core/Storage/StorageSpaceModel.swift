@@ -36,14 +36,9 @@ final class StorageSpaceModel: ObservableObject {
             names.map { AppDataLocation(kind: kind, url: base.appendingPathComponent($0)) }
         }
         #if os(iOS)
-        let temporary = [
-            AppDataLocation(kind: .temporary, url: FileManager.default.temporaryDirectory),
-            AppDataLocation(kind: .temporary, url: CodaPaths.vocalStemCache)
-        ]
+        let temporary = [AppDataLocation(kind: .temporary, url: FileManager.default.temporaryDirectory)]
         #else
-        let temporary = [
-            AppDataLocation(kind: .temporary, url: CodaPaths.vocalStemCache)
-        ]
+        let temporary: [AppDataLocation] = []
         #endif
         return temporary
             + at(.library, support, "playlists", "platform-catalog.json")
@@ -78,29 +73,11 @@ final class StorageSpaceModel: ObservableObject {
         message = nil
         defer { isClearing = false; clearingAppData = nil }
         if kind == .networkCache { URLCache.shared.removeAllCachedResponses() }
-        if kind == .models {
-            SingModeController.shared.disableForModelRemoval()
-        }
         let urls = Self.appDataLocations.filter { $0.kind == kind }.map(\.url)
         let keepAfter: Date? = kind == .temporary ? Date().addingTimeInterval(-Self.inUseWindow) : nil
-        let activeStemURL = kind == .temporary ? SingModeController.shared.activeStemCacheURL : nil
-        let stemDirPath = CodaPaths.vocalStemCache.standardizedFileURL.path
         let failed = await Task.detached(priority: .userInitiated) {
-            if kind == .temporary {
-                let stemURLs = urls.filter { $0.standardizedFileURL.path == stemDirPath }
-                let otherTempURLs = urls.filter { $0.standardizedFileURL.path != stemDirPath }
-                let otherFailed = Self.remove(otherTempURLs, keepingModifiedAfter: keepAfter, sparing: [ContentDecryption.qishuiDirectory])
-                let stemSpared = activeStemURL.map { [$0] } ?? []
-                let stemFailed = Self.remove(stemURLs, keepingModifiedAfter: nil, sparing: stemSpared)
-                return otherFailed || stemFailed
-            }
-            return Self.remove(urls, keepingModifiedAfter: keepAfter, sparing: [])
+            Self.remove(urls, keepingModifiedAfter: keepAfter, sparing: kind == .temporary ? [ContentDecryption.qishuiDirectory] : [])
         }.value
-        if kind == .models {
-            VocalStemCache.clearAll()
-            VocalModelManager.shared.restoreInstalledModel()
-            SingModeController.shared.handleModelAvailabilityChanged()
-        }
         message = failed ? String(localized: "部分数据未能删除") : String(localized: "已删除\(kind.title)")
         RunLog.write(failed ? .warning : .info, .storage, failed ? "删除\(kind.title)：部分数据未能删除" : "已删除\(kind.title)")
         await reload(clearMessage: false)

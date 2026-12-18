@@ -1,0 +1,67 @@
+name: Studio iOS IPA Build (my-ui)
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - "v*-my-ui-studio*"
+
+permissions:
+  contents: write
+
+env:
+  APP_NAME: Coda
+  VERSION: "0.1.7-my-ui-studio.5"
+  BUILD_NUMBER: "113"
+  DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
+
+jobs:
+  build-ios:
+    runs-on: macos-15-intel
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Check pinned Xcode
+        run: |
+          [ -d "$DEVELOPER_DIR" ] || { echo "Pinned Xcode not on this runner: $DEVELOPER_DIR" >&2; exit 1; }
+          xcodebuild -version
+          swift --version
+
+      - name: Build unsigned iOS IPA
+        run: |
+          set -o pipefail
+          xcodebuild -workspace ios/CodaIOS.xcworkspace -scheme CodaIOS \
+            -configuration Release -destination 'generic/platform=iOS' \
+            -derivedDataPath "$RUNNER_TEMP/ios-dd" \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO \
+            MARKETING_VERSION="0.1.7" CURRENT_PROJECT_VERSION="$BUILD_NUMBER" \
+            build 2>&1 | tee "$RUNNER_TEMP/xcodebuild.log"
+          APP="$RUNNER_TEMP/ios-dd/Build/Products/Release-iphoneos/CodaIOS.app"
+          test -d "$APP"
+          mkdir -p "$RUNNER_TEMP/payload/Payload" dist
+          cp -R "$APP" "$RUNNER_TEMP/payload/Payload/"
+          (cd "$RUNNER_TEMP/payload" && zip -qry "$GITHUB_WORKSPACE/dist/$APP_NAME-iOS-${VERSION}.ipa" Payload)
+          ls -lh dist
+
+      - name: Upload IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Coda-iOS-${{ env.VERSION }}
+          path: dist/*.ipa
+          if-no-files-found: error
+
+      - name: Publish IPA to GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="v${VERSION}"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" dist/*.ipa --clobber
+          else
+            gh release create "$TAG" dist/*.ipa \
+              --title "Coda 0.1.7 my-ui + 上游 UI 同步（不含 K 歌）/ 专业音效 / 自定义源管理" \
+              --notes "基于 Coda-Public my-ui：同步上游 zhay1/Coda-Public 的 iOS 音乐库/探索/搜索与 UI 更新、动态封面省流模式、歌词控制性能优化、本地下载自动扫描、后台恢复与本地封面持久化修复（已排除 K 歌模式）；保留专业音效均衡器与专业调节、融合与聚合漫游、自定义源管理（并发测速按延迟排序、仓库订阅、原平台优先）、与其他应用智能切换播放及播放页浅色/暗色跟随修复。"
+          fi

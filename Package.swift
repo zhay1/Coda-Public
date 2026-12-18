@@ -47,14 +47,8 @@ let package = Package(
     ],
     targets: [
         .target(
-            name: "CVocalRingBuffer",
-            path: "Sources/CVocalRingBuffer",
-            publicHeadersPath: "include"
-        ),
-        .target(
             name: "CodaCore",
             dependencies: [
-                "CVocalRingBuffer",
                 .product(name: "Sparkle", package: "Sparkle", condition: .when(platforms: [.macOS])),
             ],
             path: "Sources/Coda",
